@@ -121,40 +121,56 @@ int main(int argc, char *argv[]){
                           ntohs(clientAddress.sin_addr.s_addr),
                           ntohs(clientAddress.sin_port));
 
+   
     char plaintext[100000];
     char key[100000];
+    char message[200000];
 
-    // Receive plaintext
-    memset(plaintext, '\0', sizeof(plaintext));
+    // Receive all data from client
+    memset(message, '\0', sizeof(message));
 
-    charsRead = recv(connectionSocket, plaintext,
-                    sizeof(plaintext) - 1, 0);
+    size_t totalReceived = 0;
 
-    if (charsRead <= 0) {
+    while (totalReceived < sizeof(message) - 1) {
+        charsRead = recv(connectionSocket,
+                         message + totalReceived,
+                         sizeof(message) - 1 - totalReceived,
+                         0);
+
+        if (charsRead < 0) {
+            error("ERROR receiving message");
+        }
+
+        if (charsRead == 0) {
+            break;
+        }
+
+        totalReceived += charsRead;
+    }
+
+    message[totalReceived] = '\0';
+
+    // Separate plaintext and key
+    char *separator = strchr(message, '\n');
+
+    if (separator == NULL) {
+        fprintf(stderr, "ERROR: Invalid message format\n");
         close(connectionSocket);
         continue;
     }
 
-    plaintext[charsRead] = '\0';
+    *separator = '\0';
 
-    // Remove newline
-    plaintext[strcspn(plaintext, "\n")] = '\0';
+    strncpy(plaintext, message, sizeof(plaintext) - 1);
+    plaintext[sizeof(plaintext) - 1] = '\0';
 
-    // Receive key
-    memset(key, '\0', sizeof(key));
+    char *keyStart = separator + 1;
 
-    charsRead = recv(connectionSocket, key,
-                    sizeof(key) - 1, 0);
+    keyStart[strcspn(keyStart, "\n")] = '\0';
 
-    if (charsRead <= 0) {
-        close(connectionSocket);
-        continue;
-    }
+    strncpy(key, keyStart, sizeof(key) - 1);
+    key[sizeof(key) - 1] = '\0';
 
-    key[charsRead] = '\0';
-
-    // Remove newline
-    key[strcspn(key, "\n")] = '\0';
 
     // Display received information
     printf("Plaintext: %s\n", plaintext);
@@ -185,20 +201,33 @@ int main(int argc, char *argv[]){
     // Display ciphertext
     printf("Ciphertext: %s\n", ciphertext);
     
+    
     // Send ciphertext back to client
-    charsRead = send(connectionSocket,
-                    ciphertext,
-                    plaintextLength,
-                    0);
+    int totalSent = 0;
 
-    if (charsRead < 0) {
-        error("ERROR sending ciphertext");
-    } 
+    while (totalSent < plaintextLength) {
+        charsRead = send(connectionSocket,
+                         ciphertext + totalSent,
+                         plaintextLength - totalSent,
+                         0);
+
+        if (charsRead < 0) {
+            error("ERROR sending ciphertext");
+        }
+
+        if (charsRead == 0) {
+            break;
+        }
+
+        totalSent += charsRead;
+    }
 
     // Close the connection socket for this client
-    close(connectionSocket); 
+    close(connectionSocket);
   }
+
   // Close the listening socket
-  close(listenSocket); 
+  close(listenSocket);
+
   return 0;
 }

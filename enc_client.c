@@ -157,15 +157,25 @@ int main(int argc, char *argv[]) {
     shutdown(socketFD, SHUT_WR);
 
     // Get return message from server
+    
+    // Get return message from server
     memset(buffer, '\0', sizeof(buffer));
+
+    int receivedData = 0;
 
     while ((charsRead = recv(socketFD, buffer, sizeof(buffer), 0)) > 0) {
         fwrite(buffer, 1, charsRead, stdout);
+        receivedData = 1;
         memset(buffer, '\0', sizeof(buffer));
     }
 
     if (charsRead < 0) {
         error("CLIENT: ERROR reading from socket");
+    }
+
+    // Print trailing newline after ciphertext
+    if (receivedData) {
+        printf("\n");
     }
 
     // Free memory
