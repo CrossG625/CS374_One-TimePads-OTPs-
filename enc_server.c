@@ -5,6 +5,9 @@
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <sys/wait.h>
+#include <signal.h>
+#include <errno.h>
 
 // Error function used for reporting issues
 void error(const char *msg) {
@@ -76,52 +79,10 @@ int encrypt(char *plaintext, char *key,
     return 0;
 }
 
-int main(int argc, char *argv[]){
-  int connectionSocket, charsRead;
-  char buffer[256];
-  struct sockaddr_in serverAddress, clientAddress;
-  socklen_t sizeOfClientInfo = sizeof(clientAddress);
+// handleClient function to process each client connection
+void handleClient(int connectionSocket) {
+    int charsRead;
 
-  // Check usage & args
-  if (argc < 2) { 
-    fprintf(stderr,"USAGE: %s port\n", argv[0]); 
-    exit(1);
-  } 
-  
-  // Create the socket that will listen for connections
-  int listenSocket = socket(AF_INET, SOCK_STREAM, 0);
-  if (listenSocket < 0) {
-    error("ERROR opening socket");
-  }
-
-  // Set up the address struct for the server socket
-  setupAddressStruct(&serverAddress, atoi(argv[1]));
-
-  // Associate the socket to the port
-  if (bind(listenSocket, 
-          (struct sockaddr *)&serverAddress, 
-          sizeof(serverAddress)) < 0){
-    error("ERROR on binding");
-  }
-
-  // Start listening for connetions. Allow up to 5 connections to queue up
-  listen(listenSocket, 5); 
-  
-  // Accept a connection, blocking if one is not available until one connects
-  while(1){
-    // Accept the connection request which creates a connection socket
-    connectionSocket = accept(listenSocket, 
-                (struct sockaddr *)&clientAddress, 
-                &sizeOfClientInfo); 
-    if (connectionSocket < 0){
-      error("ERROR on accept");
-    }
-
-    printf("SERVER: Connected to client running at host %d port %d\n", 
-                          ntohs(clientAddress.sin_addr.s_addr),
-                          ntohs(clientAddress.sin_port));
-
-   
     char plaintext[100000];
     char key[100000];
     char message[200000];
@@ -131,6 +92,7 @@ int main(int argc, char *argv[]){
 
     size_t totalReceived = 0;
 
+    // Receive all data
     while (totalReceived < sizeof(message) - 1) {
         charsRead = recv(connectionSocket,
                          message + totalReceived,
@@ -138,7 +100,8 @@ int main(int argc, char *argv[]){
                          0);
 
         if (charsRead < 0) {
-            error("ERROR receiving message");
+            perror("ERROR receiving message");
+            return;
         }
 
         if (charsRead == 0) {
@@ -147,7 +110,8 @@ int main(int argc, char *argv[]){
 
         totalReceived += charsRead;
     }
-
+    
+    // Add null terminator
     message[totalReceived] = '\0';
 
     // Separate plaintext and key
@@ -155,54 +119,42 @@ int main(int argc, char *argv[]){
 
     if (separator == NULL) {
         fprintf(stderr, "ERROR: Invalid message format\n");
-        close(connectionSocket);
-        continue;
+        return;
     }
 
     *separator = '\0';
 
+    // Copy plaintext into its own buffer with null termination
     strncpy(plaintext, message, sizeof(plaintext) - 1);
     plaintext[sizeof(plaintext) - 1] = '\0';
 
     char *keyStart = separator + 1;
 
+    // Remove trailing newline from key
     keyStart[strcspn(keyStart, "\n")] = '\0';
 
+    // Copy key into its own buffer with null termination
     strncpy(key, keyStart, sizeof(key) - 1);
     key[sizeof(key) - 1] = '\0';
 
-
-    // Display received information
-    printf("Plaintext: %s\n", plaintext);
-    printf("Key: %s\n", key);
-
-    // Get plaintext length
     int plaintextLength = strlen(plaintext);
 
-    // Check that key is long enough
     if (strlen(key) < plaintextLength) {
         fprintf(stderr, "ERROR: Key is too short\n");
-        close(connectionSocket);
-        continue;
+        return;
     }
 
-    // Create ciphertext buffer
     char ciphertext[100000];
 
-    // Call encryption function
-    int result = encrypt(plaintext, key, ciphertext, plaintextLength);
+    int result = encrypt(plaintext, key, ciphertext,
+                         plaintextLength);
 
     if (result == -1) {
-        fprintf(stderr, "ERROR: Invalid character in plaintext or key\n");
-        close(connectionSocket);
-        continue;
+        fprintf(stderr, "ERROR: Invalid character\n");
+        return;
     }
 
-    // Display ciphertext
-    printf("Ciphertext: %s\n", ciphertext);
-    
-    
-    // Send ciphertext back to client
+    // Send ciphertext back
     int totalSent = 0;
 
     while (totalSent < plaintextLength) {
@@ -212,22 +164,121 @@ int main(int argc, char *argv[]){
                          0);
 
         if (charsRead < 0) {
-            error("ERROR sending ciphertext");
+            perror("ERROR sending ciphertext");
+            return;
         }
 
         if (charsRead == 0) {
-            break;
+            return;
         }
 
         totalSent += charsRead;
     }
+}
 
-    // Close the connection socket for this client
-    close(connectionSocket);
-  }
+int main(int argc, char *argv[]) {
 
-  // Close the listening socket
-  close(listenSocket);
+    int connectionSocket;
+    int activeChildren = 0;
 
-  return 0;
+    struct sockaddr_in serverAddress, clientAddress;
+    socklen_t sizeOfClientInfo;
+
+    if (argc < 2) {
+        fprintf(stderr, "USAGE: %s port\n", argv[0]);
+        exit(1);
+    }
+
+    int listenSocket = socket(AF_INET, SOCK_STREAM, 0);
+
+    if (listenSocket < 0) {
+        error("ERROR opening socket");
+    }
+
+    setupAddressStruct(&serverAddress, atoi(argv[1]));
+
+    if (bind(listenSocket,
+             (struct sockaddr *)&serverAddress,
+             sizeof(serverAddress)) < 0) {
+        error("ERROR on binding");
+    }
+
+    // Listen for incoming connections
+    if (listen(listenSocket, 5) < 0) {
+        error("ERROR on listening");
+    }
+
+    while (1) {
+
+        // Reap finished child processes without blocking
+        while (waitpid(-1, NULL, WNOHANG) > 0) {
+            activeChildren--;
+        }
+
+        // Only allow 5 active children at a time
+        if (activeChildren >= 5) {
+
+            // Wait until one child finishes
+            if (waitpid(-1, NULL, 0) > 0) {
+                activeChildren--;
+            }
+
+            continue;
+        }
+
+        sizeOfClientInfo = sizeof(clientAddress);
+
+        connectionSocket = accept(
+            listenSocket,
+            (struct sockaddr *)&clientAddress,
+            &sizeOfClientInfo
+        );
+
+        if (connectionSocket < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+
+            perror("ERROR on accept");
+            continue;
+        }
+
+        // Create a child process
+        pid_t spawnPid = fork();
+
+        if (spawnPid < 0) {
+            perror("ERROR on fork");
+            close(connectionSocket);
+            continue;
+        }
+
+        if (spawnPid == 0) {
+
+            // CHILD PROCESS
+
+            close(listenSocket);
+
+            handleClient(connectionSocket);
+
+            close(connectionSocket);
+
+            // Flush output before exiting
+            fflush(NULL);
+
+            _exit(0);
+
+        } else {
+
+            // PARENT PROCESS
+
+            close(connectionSocket);
+
+            activeChildren++;
+
+        }
+    }
+
+    close(listenSocket);
+
+    return 0;
 }

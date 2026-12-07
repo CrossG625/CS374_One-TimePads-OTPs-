@@ -20,12 +20,13 @@ void setupAddressStruct(struct sockaddr_in* address,
                         char* hostname) {
 
     memset((char*) address, '\0', sizeof(*address));
-
+    
+    // use IPv4 address
     address->sin_family = AF_INET;
     address->sin_port = htons(portNumber);
 
     struct hostent* hostInfo = gethostbyname(hostname);
-
+                            
     if (hostInfo == NULL) {
         fprintf(stderr, "CLIENT: ERROR, no such host\n");
         exit(1);
@@ -106,7 +107,8 @@ int main(int argc, char *argv[]) {
     // Send ciphertext and key to server
     size_t ciphertextLength = strlen(ciphertext);
     size_t keyLength = strlen(key);
-
+    
+    // Allocate memory for the message to be sent, including newline and null terminator '\0'
     char *message = malloc(ciphertextLength + keyLength + 3);
 
     if (message == NULL) {
@@ -163,6 +165,7 @@ int main(int argc, char *argv[]) {
 
     int receivedData = 0;
 
+    // Write to stdout until no more data is received
     while ((charsRead = recv(socketFD, buffer, sizeof(buffer), 0)) > 0) {
         fwrite(buffer, 1, charsRead, stdout);
         receivedData = 1;

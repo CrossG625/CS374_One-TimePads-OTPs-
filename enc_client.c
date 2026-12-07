@@ -18,18 +18,21 @@ void error(const char *msg) {
 void setupAddressStruct(struct sockaddr_in* address,
                         int portNumber,
                         char* hostname) {
-
+                           
     memset((char*) address, '\0', sizeof(*address));
-
+     
+    // use IPv4 address
     address->sin_family = AF_INET;
     address->sin_port = htons(portNumber);
-
+    
+    
     struct hostent* hostInfo = gethostbyname(hostname);
 
     if (hostInfo == NULL) {
         fprintf(stderr, "CLIENT: ERROR, no such host\n");
         exit(1);
     }
+    
 
     memcpy((char*) &address->sin_addr.s_addr,
            hostInfo->h_addr_list[0],
@@ -86,7 +89,7 @@ int main(int argc, char *argv[]) {
         exit(1);
     }
 
-    // Create a socket
+    // Create a socket (IPv4)
     socketFD = socket(AF_INET, SOCK_STREAM, 0);
 
     if (socketFD < 0) {
@@ -107,6 +110,7 @@ int main(int argc, char *argv[]) {
     size_t plaintextLength = strlen(plaintext);
     size_t keyLength = strlen(key);
 
+    // Allocate memory for message + newline + null terminator '\0'
     char *message = malloc(plaintextLength + keyLength + 3);
 
     if (message == NULL) {
@@ -155,14 +159,13 @@ int main(int argc, char *argv[]) {
 
     // Tell server we are done sending
     shutdown(socketFD, SHUT_WR);
-
-    // Get return message from server
     
     // Get return message from server
     memset(buffer, '\0', sizeof(buffer));
 
     int receivedData = 0;
 
+    // Write to stdout until no more data is received
     while ((charsRead = recv(socketFD, buffer, sizeof(buffer), 0)) > 0) {
         fwrite(buffer, 1, charsRead, stdout);
         receivedData = 1;
