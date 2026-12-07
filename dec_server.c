@@ -27,6 +27,55 @@ void setupAddressStruct(struct sockaddr_in* address,
   address->sin_addr.s_addr = INADDR_ANY;
 }
 
+// CONVERT CHAR TO INT
+int charToValue(char c) {
+    if (c == ' ') {
+        return 26;
+    }
+
+    if (c >= 'A' && c <= 'Z') {
+        return c - 'A';
+    }
+
+    return -1;
+}
+
+// CONVERT INT TO CHAR
+char valueToChar(int value) {
+    if (value == 26) {
+        return ' ';
+    }
+
+    return 'A' + value;
+}
+
+
+// DECRYPTION FUNCTION
+int decrypt(char *ciphertext, char *key,
+            char *plaintext, int length) {
+
+    for (int i = 0; i < length; i++) {
+
+      //convert char to int
+        int p = charToValue(ciphertext[i]);
+        int k = charToValue(key[i]);
+      
+        if (p < 0 || k < 0) {
+            return -1;
+        }
+
+        // decrypt with key val using modulo 27
+        int decrypted = (p - k + 27) % 27;
+
+        // turn new value into decrypted char
+        plaintext[i] = valueToChar(decrypted);
+    }
+
+    plaintext[length] = '\0';
+
+    return 0;
+}
+
 int main(int argc, char *argv[]){
   int connectionSocket, charsRead;
   char buffer[256];
@@ -72,25 +121,113 @@ int main(int argc, char *argv[]){
                           ntohs(clientAddress.sin_addr.s_addr),
                           ntohs(clientAddress.sin_port));
 
-    // Get the message from the client and display it
-    memset(buffer, '\0', 256);
-    // Read the client's message from the socket
-    charsRead = recv(connectionSocket, buffer, 255, 0); 
-    if (charsRead < 0){
-      error("ERROR reading from socket");
-    }
-    printf("SERVER: I received this from the client: \"%s\"\n", buffer);
+   
+    char ciphertext[100000];
+    char key[100000];
+    char message[200000];
 
-    // Send a Success message back to the client
-    charsRead = send(connectionSocket, 
-                    "I am the server, and I got your message", 39, 0); 
-    if (charsRead < 0){
-      error("ERROR writing to socket");
+    // Receive all data from client
+    memset(message, '\0', sizeof(message));
+
+    size_t totalReceived = 0;
+
+    while (totalReceived < sizeof(message) - 1) {
+        charsRead = recv(connectionSocket,
+                         message + totalReceived,
+                         sizeof(message) - 1 - totalReceived,
+                         0);
+
+        if (charsRead < 0) {
+            error("ERROR receiving message");
+        }
+
+        if (charsRead == 0) {
+            break;
+        }
+
+        totalReceived += charsRead;
     }
+
+    message[totalReceived] = '\0';
+
+    // Separate plaintext and key
+    char *separator = strchr(message, '\n');
+
+    if (separator == NULL) {
+        fprintf(stderr, "ERROR: Invalid message format\n");
+        close(connectionSocket);
+        continue;
+    }
+
+    *separator = '\0';
+
+    strncpy(ciphertext, message, sizeof(ciphertext) - 1);
+    ciphertext[sizeof(ciphertext) - 1] = '\0';
+
+    char *keyStart = separator + 1;
+
+    keyStart[strcspn(keyStart, "\n")] = '\0';
+
+    strncpy(key, keyStart, sizeof(key) - 1);
+    key[sizeof(key) - 1] = '\0';
+
+
+    // Display received information
+    printf("Ciphertext: %s\n", ciphertext);
+    printf("Key: %s\n", key);
+
+    // Get ciphertext length
+    int ciphertextLength = strlen(ciphertext);
+
+    // Check that key is long enough
+    if (strlen(key) < ciphertextLength) {
+        fprintf(stderr, "ERROR: Key is too short\n");
+        close(connectionSocket);
+        continue;
+    }
+
+    // Create plaintext buffer
+    char plaintext[100000];
+
+    // Call decryption function
+    int result = decrypt(ciphertext, key, plaintext, ciphertextLength);
+
+    if (result == -1) {
+        fprintf(stderr, "ERROR: Invalid character in ciphertext or key\n");
+        close(connectionSocket);
+        continue;
+    }
+
+    // Display plaintext
+    printf("Plaintext: %s\n", plaintext);
+    
+    
+    // Send plaintext back to client
+    int totalSent = 0;
+
+    while (totalSent < ciphertextLength) {
+        charsRead = send(connectionSocket,
+                         plaintext + totalSent,
+                         ciphertextLength - totalSent,
+                         0);
+
+        if (charsRead < 0) {
+            error("ERROR sending plaintext");
+        }
+
+        if (charsRead == 0) {
+            break;
+        }
+
+        totalSent += charsRead;
+    }
+
     // Close the connection socket for this client
-    close(connectionSocket); 
+    close(connectionSocket);
   }
+
   // Close the listening socket
-  close(listenSocket); 
+  close(listenSocket);
+
   return 0;
 }

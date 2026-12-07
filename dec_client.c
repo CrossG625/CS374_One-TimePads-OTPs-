@@ -1,102 +1,189 @@
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <string.h>
-#include <sys/types.h>  // ssize_t
-#include <sys/socket.h> // send(),recv()
-#include <netdb.h>      // gethostbyname()
-
-/**
-* Client code
-* 1. Create a socket and connect to the server specified in the command arugments.
-* 2. Prompt the user for input and send that input as a message to the server.
-* 3. Print the message received from the server and exit the program.
-*/
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netdb.h>
+#include <netinet/in.h>
 
 // Error function used for reporting issues
-void error(const char *msg) { 
-  perror(msg); 
-  exit(0); 
-} 
+void error(const char *msg) {
+    perror(msg);
+    exit(1);
+}
 
 // Set up the address struct
-void setupAddressStruct(struct sockaddr_in* address, 
-                        int portNumber, 
-                        char* hostname){
- 
-  // Clear out the address struct
-  memset((char*) address, '\0', sizeof(*address)); 
+void setupAddressStruct(struct sockaddr_in* address,
+                        int portNumber,
+                        char* hostname) {
 
-  // The address should be network capable
-  address->sin_family = AF_INET;
-  // Store the port number
-  address->sin_port = htons(portNumber);
+    memset((char*) address, '\0', sizeof(*address));
 
-  // Get the DNS entry for this host name
-  struct hostent* hostInfo = gethostbyname(hostname); 
-  if (hostInfo == NULL) { 
-    fprintf(stderr, "CLIENT: ERROR, no such host\n"); 
-    exit(0); 
-  }
-  // Copy the first IP address from the DNS entry to sin_addr.s_addr
-  memcpy((char*) &address->sin_addr.s_addr, 
-        hostInfo->h_addr_list[0],
-        hostInfo->h_length);
+    address->sin_family = AF_INET;
+    address->sin_port = htons(portNumber);
+
+    struct hostent* hostInfo = gethostbyname(hostname);
+
+    if (hostInfo == NULL) {
+        fprintf(stderr, "CLIENT: ERROR, no such host\n");
+        exit(1);
+    }
+
+    memcpy((char*) &address->sin_addr.s_addr,
+           hostInfo->h_addr_list[0],
+           hostInfo->h_length);
+}
+
+// READ FILE
+char *readFile(char *filename) {
+    FILE *file = fopen(filename, "r");
+
+    if (file == NULL) {
+        fprintf(stderr, "ERROR: Cannot open %s\n", filename);
+        exit(1);
+    }
+
+    char *contents = malloc(100000);
+
+    if (contents == NULL) {
+        fprintf(stderr, "ERROR: Memory allocation failed\n");
+        fclose(file);
+        exit(1);
+    }
+
+    size_t bytesRead = fread(contents, 1, 99999, file);
+    contents[bytesRead] = '\0';
+
+    // Remove trailing newline
+    contents[strcspn(contents, "\n")] = '\0';
+
+    fclose(file);
+    return contents;
 }
 
 int main(int argc, char *argv[]) {
-  int socketFD, charsWritten, charsRead;
-  struct sockaddr_in serverAddress;
-  char buffer[256];
-  // Check usage & args
-  if (argc < 3) { 
-    fprintf(stderr,"USAGE: %s hostname port\n", argv[0]); 
-    exit(0); 
-  } 
+    int socketFD, charsWritten, charsRead;
+    struct sockaddr_in serverAddress;
+    char buffer[256];
 
-  // Create a socket
-  socketFD = socket(AF_INET, SOCK_STREAM, 0); 
-  if (socketFD < 0){
-    error("CLIENT: ERROR opening socket");
-  }
+    // Check usage & args
+    if (argc != 4) {
+        fprintf(stderr, "USAGE: %s ciphertext key port\n", argv[0]);
+        exit(1);
+    }
 
-   // Set up the server address struct
-  setupAddressStruct(&serverAddress, atoi(argv[2]), argv[1]);
+    // Read ciphertext and key files
+    char *ciphertext = readFile(argv[1]);
+    char *key = readFile(argv[2]);
 
-  // Connect to server
-  if (connect(socketFD, (struct sockaddr*)&serverAddress, sizeof(serverAddress)) < 0){
-    error("CLIENT: ERROR connecting");
-  }
-  // Get input message from user
-  printf("CLIENT: Enter text to send to the server, and then hit enter: ");
-  // Clear out the buffer array
-  memset(buffer, '\0', sizeof(buffer));
-  // Get input from the user, trunc to buffer - 1 chars, leaving \0
-  fgets(buffer, sizeof(buffer) - 1, stdin);
-  // Remove the trailing \n that fgets adds
-  buffer[strcspn(buffer, "\n")] = '\0'; 
+    // Check key length
+    if (strlen(key) < strlen(ciphertext)) {
+        fprintf(stderr, "ERROR: Key is too short\n");
+        free(ciphertext);
+        free(key);
+        exit(1);
+    }
 
-  // Send message to server
-  // Write to the server
-  charsWritten = send(socketFD, buffer, strlen(buffer), 0); 
-  if (charsWritten < 0){
-    error("CLIENT: ERROR writing to socket");
-  }
-  if (charsWritten < strlen(buffer)){
-    printf("CLIENT: WARNING: Not all data written to socket!\n");
-  }
+    // Create a socket
+    socketFD = socket(AF_INET, SOCK_STREAM, 0);
 
-  // Get return message from server
-  // Clear out the buffer again for reuse
-  memset(buffer, '\0', sizeof(buffer));
-  // Read data from the socket, leaving \0 at end
-  charsRead = recv(socketFD, buffer, sizeof(buffer) - 1, 0); 
-  if (charsRead < 0){
-    error("CLIENT: ERROR reading from socket");
-  }
-  printf("CLIENT: I received this from the server: \"%s\"\n", buffer);
+    if (socketFD < 0) {
+        error("CLIENT: ERROR opening socket");
+    }
 
-  // Close the socket
-  close(socketFD); 
-  return 0;
+    // Set up the server address struct
+    setupAddressStruct(&serverAddress, atoi(argv[3]), "localhost");
+
+    // Connect to server
+    if (connect(socketFD, (struct sockaddr*)&serverAddress,
+                sizeof(serverAddress)) < 0) {
+        error("CLIENT: ERROR connecting");
+    }
+
+    
+    // Send ciphertext and key to server
+    size_t ciphertextLength = strlen(ciphertext);
+    size_t keyLength = strlen(key);
+
+    char *message = malloc(ciphertextLength + keyLength + 3);
+
+    if (message == NULL) {
+        fprintf(stderr, "ERROR: Memory allocation failed\n");
+        free(ciphertext);
+        free(key);
+        close(socketFD);
+        exit(1);
+    }
+
+    // Combine ciphertext and key, separated by newlines
+    sprintf(message, "%s\n%s\n", ciphertext, key);
+
+    size_t messageLength = strlen(message);
+    size_t totalSent = 0;
+
+    // Send all data, even if send() writes only part of it
+    while (totalSent < messageLength) {
+        charsWritten = send(socketFD,
+                            message + totalSent,
+                            messageLength - totalSent,
+                            0);
+
+        if (charsWritten < 0) {
+            free(message);
+            free(ciphertext);
+            free(key);
+            close(socketFD);
+            error("CLIENT: ERROR writing to socket");
+        }
+
+        if (charsWritten == 0) {
+            fprintf(stderr, "CLIENT: ERROR, socket closed while sending\n");
+            free(message);
+            free(ciphertext);
+            free(key);
+            close(socketFD);
+            exit(1);
+        }
+
+        totalSent += charsWritten;
+    }
+
+    // Free message after sending
+    free(message);
+
+    // Tell server we are done sending
+    shutdown(socketFD, SHUT_WR);
+
+    // Get return message from server
+    
+    // Get return message from server
+    memset(buffer, '\0', sizeof(buffer));
+
+    int receivedData = 0;
+
+    while ((charsRead = recv(socketFD, buffer, sizeof(buffer), 0)) > 0) {
+        fwrite(buffer, 1, charsRead, stdout);
+        receivedData = 1;
+        memset(buffer, '\0', sizeof(buffer));
+    }
+
+    if (charsRead < 0) {
+        error("CLIENT: ERROR reading from socket");
+    }
+
+    // Print trailing newline after ciphertext
+    if (receivedData) {
+        printf("\n");
+    }
+
+    // Free memory
+    free(ciphertext);
+    free(key);
+
+    // Close the socket
+    close(socketFD);
+
+    return 0;
 }
